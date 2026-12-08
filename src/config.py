@@ -71,3 +71,13 @@ BGL_WINDOW_MINUTES = 5
 #      the smallest value that (almost) never cuts a normal block in two.
 # ----------------------------------------------------------------------------
 HDFS_QUIET_HOURS = 13
+
+# ----------------------------------------------------------------------------
+# Demo app (demo_app/OrderApi): its lines arrive live. A request is finished when
+# its last line (Finished / Refused / Failed) arrives. A request that writes no
+# last line within this time is finished anyway, and judged as "never finished".
+# The slowest normal request measured on the hosted database took 1.4 s (a payment
+# timeout adds 0.3 s per attempt), so 60 s cannot cut a normal request in two.
+# ----------------------------------------------------------------------------
+DEMO_QUIET_SECONDS = 60
+DEMO_LOG_DIR = PROJECT_ROOT / "demo_app" / "OrderApi" / "logs"

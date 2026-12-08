@@ -1,0 +1,12 @@
+{
+  "lines": 32788,
+  "requests_learned": 4003,
+  "requests_unfinished_left_out": 0,
+  "messages_learned": 32788,
+  "templates": 38,
+  "log_from": "2026-12-03 15:21:43",
+  "log_until": "2026-12-03 15:44:30",
+  "files": [
+    "orderapi-20261203.log"
+  ]
+}

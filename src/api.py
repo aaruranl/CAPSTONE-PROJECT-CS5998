@@ -13,6 +13,9 @@ Endpoints
     POST /reset       LIVE: start a new stream (new run ID), e.g. to restart a demo;
                       optionally says from which log time monitoring begins (watch_from)
 
+Systems: "hdfs" and "bgl" (the Loghub datasets, replayed by src/replay.py) and "demo"
+(the demo app, which sends its own lines while it runs; docs/11_live_demo_logs.md).
+
 Models and the parser are loaded on first use and then kept in memory. Every
 (dataset, detector) pair has its own engine and lock, so simultaneous requests
 cannot corrupt each other's state.
@@ -43,13 +46,13 @@ log = logging.getLogger("uvicorn.error")
 
 MAX_LINES = 50_000  # per request: protects the service from huge requests
 
-Dataset = Literal["hdfs", "bgl"]
+Dataset = Literal["hdfs", "bgl", "demo"]
 
 
 class LinesIn(BaseModel):
     dataset: Dataset = Field(description="which system the lines come from")
     detector: str | None = Field(None, description="leave empty for the default "
-                                 "(hdfs: logreg, bgl: rule_fatal - the best on the time split)")
+                                 "(hdfs: logreg, bgl: rule_fatal - the best on the time split; demo: rule_error)")
     lines: list[str] = Field(max_length=MAX_LINES, description="raw log lines, exactly as written",
                              examples=[["081109 203518 143 INFO dfs.DataNode$DataXceiver: Receiving block "
                                         "blk_-1608999687919862906 src: /10.250.19.102:54106 dest: /10.250.19.102:50010"]])
@@ -71,7 +74,7 @@ class ResetIn(StreamIn):
 
 class GroupResult(BaseModel):
     dataset: str
-    group_id: str = Field(description="HDFS block ID, or BGL window number (unix seconds // 300)")
+    group_id: str = Field(description="HDFS block ID, BGL window number (unix seconds // 300), or demo request ID")
     detector: str
     first_seen: str
     last_seen: str
@@ -122,7 +125,7 @@ def create_app(load_engine=ScoringEngine.load, store: ResultStore | None = None)
         yield
 
     app = FastAPI(lifespan=lifespan, title="Log anomaly detection API", version="1.0",
-                  description="Scores raw HDFS / BGL log lines with the models of the CS5998 capstone project. "
+                  description="Scores raw HDFS / BGL / demo-app log lines with the models of the CS5998 capstone project. "
                               "Every group gets a score from 0 to 1 (alert line 0.5), a label and the reasons.")
     engines: dict[tuple[str, str], tuple[ScoringEngine, Lock]] = {}
     live: dict[tuple[str, str], LiveScorer] = {}
@@ -138,7 +141,8 @@ def create_app(load_engine=ScoringEngine.load, store: ResultStore | None = None)
                 try:
                     engines[key] = (load_engine(dataset, detector), Lock())
                 except FileNotFoundError as e:
-                    raise HTTPException(503, f"model files missing ({e.filename}); run scripts 02, 04 and 05 first")
+                    first = "scripts/15_learn_demo_normal.py" if dataset == "demo" else "scripts 02, 04 and 05"
+                    raise HTTPException(503, f"model files missing ({e.filename}); run {first} first")
             if key not in live:
                 live[key] = LiveScorer(engines[key][0])
         engine, lock = engines[key]

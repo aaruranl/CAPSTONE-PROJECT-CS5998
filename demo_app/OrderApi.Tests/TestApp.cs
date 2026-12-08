@@ -41,11 +41,15 @@ public class TestApp(TempPostgres postgres) : WebApplicationFactory<Program>
 
     public FakeBank Bank { get; } = new();
 
+    /// <summary>Where the app sends its log lines (a fake detection API in the tests); null = shipping off.</summary>
+    public string? ShipTo { get; init; }
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseSetting("ConnectionStrings:DefaultConnection", _connection);  // wins over appsettings.json
         builder.UseSetting("Logs:Folder", _logs);
         builder.UseSetting("ApiKey", Key);
+        builder.UseSetting($"{LogShipper.Section}:Url", ShipTo ?? "");  // never the real detection API
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<IPaymentGateway>();

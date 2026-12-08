@@ -8,6 +8,9 @@ scored as soon as it is FINISHED.
           config.HDFS_QUIET_HOURS of silence (chosen from data in
           scripts/09_choose_quiet_time.py; normal blocks can be silent for ~13 h
           before their delete step).
+  * demo: a request is finished the moment its last line (Finished / Refused / Failed)
+          arrives, even while older requests are still running. One that never writes
+          it is finished after config.DEMO_QUIET_SECONDS of silence.
 
 "Time" means the timestamps written IN the logs (the latest one seen so far), not the
 wall clock. The check for finished groups runs after EVERY line, so the results do not
@@ -31,6 +34,7 @@ began early enough that none of its events can have been missed:
   * BGL : the window started at or after `watch_from`;
   * HDFS: its first event came at least HDFS_QUIET_HOURS after `watch_from` (an event
           more than 13 h earlier would have belonged to a separate, already finished block).
+  * demo: its first line is the request's Started line (exact: the app writes it first).
 Other groups are still followed (so their late events cannot start a "new" group), but
 when they finish they are counted, not scored. The log feed (src/replay.py) back-fills
 13 h of history on start-up, so every HDFS block from the go-live moment on is judged.
@@ -39,8 +43,10 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from src.config import HDFS_QUIET_HOURS
+from src.config import DEMO_QUIET_SECONDS, HDFS_QUIET_HOURS
 from src.engine import WINDOW_S, Group, ScoringEngine, _time
+
+REMEMBER_FINISHED = 200_000  # finished group IDs kept to count late lines (more than all HDFS test blocks)
 
 
 def new_run_id(dataset: str) -> str:
@@ -49,9 +55,11 @@ def new_run_id(dataset: str) -> str:
 
 
 class LiveScorer:
-    def __init__(self, engine: ScoringEngine, quiet_seconds: int = HDFS_QUIET_HOURS * 3600,
+    def __init__(self, engine: ScoringEngine, quiet_seconds: int | None = None,
                  watch_from: int | None = None, cold_start_rule: bool = True, run_id: str | None = None):
         self.engine = engine
+        if quiet_seconds is None:
+            quiet_seconds = DEMO_QUIET_SECONDS if engine.dataset == "demo" else HDFS_QUIET_HOURS * 3600
         self.quiet_seconds = quiet_seconds
         self.watch_from = watch_from          # log time when monitoring began (default: the first line)
         self.cold_start_rule = cold_start_rule
@@ -59,16 +67,19 @@ class LiveScorer:
         self.open: OrderedDict[str, Group] = OrderedDict()  # oldest activity first
         self.log_time: int | None = None                     # latest timestamp seen in the logs
         self.stats = engine.new_stats()
-        self.finished_ids: set[str] = set()
+        # the most recently finished group IDs (a live demo stream runs for days: this must not grow forever)
+        self.finished_ids: OrderedDict[str, None] = OrderedDict()
         self.n_judged = self.n_alerts = self.n_reopened = self.n_not_judged = 0
 
     def _is_finished(self, group: Group) -> bool:
         if self.engine.dataset == "bgl":
             return int(group.group_id) < self.log_time // WINDOW_S  # a later window has started
-        return self.log_time - group.last_time >= self.quiet_seconds
+        return group.ended or self.log_time - group.last_time >= self.quiet_seconds
 
     def seen_from_start(self, group: Group) -> bool:
         """Can we be sure that no event of this group came before monitoring began?"""
+        if self.engine.dataset == "demo":
+            return group.started
         if self.engine.dataset == "bgl":
             earliest = int(group.group_id) * WINDOW_S         # a window has no events before it starts
         else:
@@ -86,8 +97,13 @@ class LiveScorer:
             gid = next(iter(self.open))
             if not self._is_finished(self.open[gid]):
                 break  # the oldest open group is still active, so all newer ones are too
-            done.append((self.open.pop(gid), self.log_time))
-            self.finished_ids.add(gid)
+            self._finish(gid, done)
+
+    def _finish(self, gid: str, done: list) -> None:
+        done.append((self.open.pop(gid), self.log_time))
+        self.finished_ids[gid] = None
+        if len(self.finished_ids) > REMEMBER_FINISHED:
+            self.finished_ids.popitem(last=False)
 
     def ingest(self, lines, now: int | None = None) -> list[dict]:
         """Add new lines (and optionally the current log time `now`); return the scored
@@ -103,6 +119,8 @@ class LiveScorer:
                 if gid in self.finished_ids and len(self.open[gid].events) == 1:
                     self.n_reopened += 1  # a "finished" group received more events later
                 self.open.move_to_end(gid)
+                if self.open[gid].ended:  # demo: the request's last line, judge it now
+                    self._finish(gid, done)
             self._take_finished(done)
         if now is not None:  # time has passed even without new lines
             self._advance(now)
@@ -111,9 +129,9 @@ class LiveScorer:
 
     def flush(self) -> list[dict]:
         """End of the stream: score every group that is still open."""
-        done = [(group, self.log_time) for group in self.open.values()]
-        self.finished_ids.update(self.open)
-        self.open.clear()
+        done = []
+        while self.open:
+            self._finish(next(iter(self.open)), done)
         return self._judge(done)
 
     def _judge(self, done: list) -> list[dict]:

@@ -1,0 +1,40 @@
+event_id,template,occurrences
+0,<UNSEEN>,0
+1,Started GET <*>,1388
+2,Fetching product <NUM>,256
+3,Fetched product <NUM>: <NUM> in stock,247
+4,Finished <*> <*> status <NUM> in <NUM> ms,3521
+5,Listing products,191
+6,Listed <NUM> products,191
+7,Loading order <NUM>,590
+8,Missing order <NUM>,19
+9,Refused <*> <*> status <NUM> in <NUM> ms,482
+10,Started POST <*>,2615
+11,Restocking product <NUM> with <NUM>,201
+12,Restocked product <NUM>: now <NUM>,201
+13,Cancelling order <NUM>,393
+14,Invalid order: an order needs <NUM> to <NUM> items,76
+15,Listing orders of customer <NUM>,351
+16,Found customer <NUM>,2280
+17,Listed <NUM> orders of customer <NUM>,351
+18,Creating order for customer <NUM> with <NUM> items,1945
+19,"Reserved <NUM> of product <NUM>, <NUM> left",3865
+20,Created order <NUM>: total <NUM>,1832
+21,"Charging order <NUM>: amount <NUM>, attempt <NUM>",1868
+22,Approved payment <NUM> for order <NUM>,1672
+23,Scheduled shipment <NUM> for order <NUM>,1672
+24,Queued confirmation for customer <NUM>: order <NUM>,1672
+25,Completed order <NUM>,1672
+26,No product has number <NUM>,9
+27,Declined payment for order <NUM>,160
+28,Released <NUM> of product <NUM>,955
+29,Rejected order <NUM>,160
+30,Loaded order <NUM>: status <*>,579
+31,Refunded payment <NUM> of order <NUM>,280
+32,Stopped shipment <NUM> of order <NUM>,280
+33,Queued cancellation notice for customer <NUM>: order <NUM>,280
+34,Cancelled order <NUM>,280
+35,Unknown customer <NUM>,16
+36,Cannot cancel order <NUM>: status <*>,105
+37,Timed out on payment for order <NUM>: attempt <NUM>,36
+38,Insufficient stock of product <NUM>: wanted <NUM>,97

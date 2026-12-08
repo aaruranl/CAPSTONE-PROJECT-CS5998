@@ -9,6 +9,8 @@ saves every group the live system judges. Start a stream to watch it fill up:
     python -m src.replay --dataset bgl    # terminal 2: the live log feed
 
 Tabs
+    System: HDFS or BGL (old logs, replayed) or the demo app (live: it sends its own lines)
+
     Live monitor          what the system decided: alerts, scores, reasons (no labels used)
     Check with labels     grades the live decisions against the true labels (evaluation only)
     Drift                 how many log messages were never seen in training
@@ -36,7 +38,8 @@ from src.store import ResultStore  # noqa: E402
 
 API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
 REFRESH_SECONDS = 5
-SYSTEMS = {"bgl": "BGL (supercomputer)", "hdfs": "HDFS (file system)"}
+SYSTEMS = {"bgl": "BGL (supercomputer)", "hdfs": "HDFS (file system)", "demo": "Demo app (live orders API)"}
+UNIT = {"bgl": "5-minute windows", "hdfs": "blocks", "demo": "requests"}  # what one group is
 EXAMPLE_LINES = {
     "bgl": ("- 1131054600 2005.11.03 R02-M1-N0-C:J12-U11 2005-11-03-13.50.00.000000 R02-M1-N0-C:J12-U11 "
             "RAS KERNEL FATAL data storage interrupt\n"
@@ -46,6 +49,10 @@ EXAMPLE_LINES = {
              "src: /10.250.19.102:54106 dest: /10.250.19.102:50010\n"
              "081109 203518 35 INFO dfs.FSNamesystem: BLOCK* NameSystem.allocateBlock: "
              "/mnt/hadoop/mapred/system/job_200811092030_0001/job.jar. blk_-1608999687919862906"),
+    "demo": ("2026-12-03T15:21:43.114Z INFO 8973cdfa0c043534 RequestLog Started POST /orders\n"
+             "2026-12-03T15:21:43.120Z INFO 8973cdfa0c043534 OrderService Creating order for customer 7 with 1 item(s)\n"
+             "2026-12-03T15:21:44.127Z ERROR 8973cdfa0c043534 RequestLog Crashed while handling the request [TimeoutException]\n"
+             "2026-12-03T15:21:44.132Z ERROR 8973cdfa0c043534 RequestLog Failed POST /orders: status 500 in 1018 ms"),
 }
 
 st.set_page_config(page_title="Log anomaly monitor", layout="wide")
@@ -96,17 +103,33 @@ def styled(chart: alt.Chart) -> alt.Chart:
 
 
 def time_axis(step: str) -> str:
-    """Date format for an axis in hours or in days."""
-    return "%d %b %H:%M" if step == "h" else "%d %b %Y"
+    """Date format for an axis in minutes, hours or days."""
+    return {"min": "%H:%M", "h": "%d %b %H:%M"}.get(step, "%d %b %Y")
+
+
+PER = {"min": "minute", "h": "hour", "D": "day"}
+
+
+def time_ticks(step: str, span, fmt: str) -> alt.Axis:
+    """The time axis. In minutes, ticks fall on whole minutes (1, 2, 5... apart), else a short
+    stream repeats the same "15:46" label for every few seconds."""
+    extra = {}
+    if step == "min":
+        minutes = (span[1] - span[0]) / pd.Timedelta(minutes=1)
+        every = next((n for n in (1, 2, 5, 10, 15, 30) if minutes / n <= 12), 60)
+        marks = pd.date_range(span[0].ceil(f"{every}min"), span[1], freq=f"{every}min")
+        extra["values"] = [alt.DateTime(year=t.year, month=t.month, date=t.day, hours=t.hour, minutes=t.minute)
+                           for t in marks]
+    return alt.Axis(format=fmt, labelAngle=0, labelOverlap="greedy", labelSeparation=12, grid=False, **extra)
 
 
 def alerts_chart(data: pd.DataFrame, step: str, span, by_kind: bool = False) -> alt.Chart:
     """Alerts per hour/day as bars over the whole stream (log time)."""
     fmt = time_axis(step)
-    per = "hour" if step == "h" else "day"
+    per = PER[step]
     data = data.assign(end=data["time"] + pd.Timedelta(1, step))
     x = alt.X("time:T", title=None, scale=alt.Scale(domain=[t.isoformat() for t in span]),
-              axis=alt.Axis(format=fmt, labelAngle=0, labelOverlap="greedy", labelSeparation=12, grid=False))
+              axis=time_ticks(step, span, fmt))
     tooltip = [alt.Tooltip("time:T", title=per, format=fmt), alt.Tooltip("alerts:Q", title="alerts")]
     if by_kind:
         kinds = ["real anomaly", "false alarm"]
@@ -125,7 +148,7 @@ def drift_chart(data: pd.DataFrame, step: str, span) -> alt.Chart:
     fmt = time_axis(step)
     hover = alt.selection_point(fields=["time"], nearest=True, on="pointerover", empty=False, clear="pointerout")
     base = alt.Chart(data).encode(x=alt.X("time:T", title=None, scale=alt.Scale(domain=[t.isoformat() for t in span]),
-                                          axis=alt.Axis(format=fmt, labelAngle=0, labelOverlap="greedy", labelSeparation=12, grid=False)))
+                                          axis=time_ticks(step, span, fmt)))
     line = base.mark_line(color=NORMAL, strokeWidth=2).encode(
         y=alt.Y("unseen_share:Q", title="never seen in training", axis=alt.Axis(format="%"),
                 scale=alt.Scale(domain=[0, 1])))
@@ -133,7 +156,7 @@ def drift_chart(data: pd.DataFrame, step: str, span) -> alt.Chart:
         y="unseen_share:Q", opacity=alt.condition(hover, alt.value(1), alt.value(0))).add_params(hover)
     rule = base.mark_rule(color=MUTED).encode(
         opacity=alt.condition(hover, alt.value(1), alt.value(0)),
-        tooltip=[alt.Tooltip("time:T", title="hour" if step == "h" else "day", format=fmt),
+        tooltip=[alt.Tooltip("time:T", title=PER[step], format=fmt),
                  alt.Tooltip("unseen_share:Q", title="never seen", format=".1%")])
     return styled(alt.layer(line, points, rule).properties(height=240))
 
@@ -162,6 +185,8 @@ def duration(td) -> str:
     if td is None or pd.isna(td):
         return "-"
     minutes = td / pd.Timedelta(minutes=1)
+    if minutes < 1.5:  # the live demo app: alerts come within seconds
+        return f"{td / pd.Timedelta(seconds=1):.0f} s"
     return f"{minutes:.0f} min" if minutes < 90 else f"{minutes / 60:.1f} h"
 
 
@@ -194,7 +219,10 @@ with st.sidebar:
     st.caption("● = a stream that is still receiving lines")
 
 st.header(SYSTEMS[dataset])
-if run is None:
+if run is None and dataset == "demo":
+    st.info("No lines from the demo app yet. Start the scoring API (`uvicorn src.api:app`), then the demo app "
+            "(`cd demo_app/OrderApi && dotnet run`): it sends its log lines to the API while it runs.")
+elif run is None:
     st.info(f"No stream of {dataset.upper()} stored yet. Start one: `uvicorn src.api:app`, then "
             f"`python -m src.replay --dataset {dataset}`.")
 else:
@@ -216,12 +244,13 @@ def live_monitor(run_id: str):
     date, _, clock = (h["log_time"] or "- -").partition(" ")
     a.metric(f"Log time now ({date})", clock, help="The latest timestamp the system has read in the logs")
     b.metric("Lines read", f"{h['lines']:,}")
-    c.metric("Groups judged", f"{h['judged']:,}", help="Blocks (HDFS) or 5-minute windows (BGL) that are finished and scored")
+    c.metric("Groups judged", f"{h['judged']:,}", help=f"{UNIT[dataset].capitalize()} that are finished and scored")
     d.metric("Alerts", f"{h['alerts']:,}", f"{h['alert_share']:.1%} of judged groups", delta_color="off",
              delta_arrow="off")
     a, b, c, d = st.columns(4)
     a.metric("Never-seen messages", f"{h['unseen_share']:.1%}", help="Log messages the parser never saw in training (drift)")
-    b.metric("Groups still open", f"{h['open_groups']:,}", help="Waiting to be finished (HDFS: 13 h of silence)")
+    b.metric("Groups still open", f"{h['open_groups']:,}", help="Waiting to be finished (HDFS: 13 h of silence; "
+             "demo: the request's last line)")
     c.metric("Not judged", f"{h['not_judged']:,}", help="May have started before monitoring began (cold-start rule)")
     d.metric("Median time to alert", duration(h["median_delay"]),
              help="Log time from a group's last event to its alert. A replay sends about one request per second, "
@@ -230,7 +259,7 @@ def live_monitor(run_id: str):
     if frame.empty:
         st.info("Nothing judged yet in this stream.")
         return
-    step = dd.time_step(frame)
+    step = dd.time_step(frame, minutes=dataset == "demo")
     st.subheader("Alerts over time")
     st.caption("When the flagged groups' activity ended (log time), over the whole stream. Hover a bar for its count.")
     data = dd.alerts_over_time(frame, step)
@@ -270,6 +299,9 @@ def live_monitor(run_id: str):
 # ----------------------------------------------------------------------------- tab 2: check with labels
 @st.fragment(run_every=every)
 def check_with_labels(run_id: str):
+    if dataset == "demo":
+        st.info("The demo app's requests have no true labels: they are judged live only.")
+        return
     st.caption("Evaluation only: the true labels from the dataset are joined here to grade the live "
                "decisions. The live system never sees them, as in real use.")
     frame = load_frame(run_id)
@@ -318,7 +350,7 @@ def drift(run_id: str):
     st.caption("The parser learned its message templates from the training period only and was then frozen. "
                "A message it cannot match is 'never seen' (event 0): new software versions or reworded "
                "messages make this share grow. BGL drifts strongly; HDFS hardly at all.")
-    step = dd.time_step(frame)
+    step = dd.time_step(frame, minutes=dataset == "demo")
     span = dd.time_range(frame, find_run(dataset, run_id)["status"], step)
     st.altair_chart(drift_chart(dd.drift_over_time(frame, step), step, span), theme=None, width="stretch")
     examples = dd.unseen_examples(load_results(run_id, False, 500))
@@ -330,6 +362,9 @@ def drift(run_id: str):
 # ----------------------------------------------------------------------------- tab 4: models
 def models():
     data = dd.model_results(dataset)
+    if data.empty:
+        st.info("No offline evaluation for this system: the demo app is judged by a rule that needs no training.")
+        return
     served = DEFAULT_DETECTOR[dataset]
     data.loc[data["model"] == served, "model_name"] += "  (served live)"
     st.caption("Test F1 of every model when the data is split at random (as many papers do) and when it is "
@@ -343,7 +378,7 @@ def models():
 
 # ----------------------------------------------------------------------------- tab 5: score your own lines
 def score_lines():
-    st.caption(f"Paste raw {dataset.upper()} log lines; they are sent to the scoring API (`POST /score`), "
+    st.caption(f"Paste raw {SYSTEMS[dataset]} log lines; they are sent to the scoring API (`POST /score`), "
                "which treats them as complete and scores every group at once.")
     text = st.text_area("Log lines", EXAMPLE_LINES[dataset], height=140, key=f"lines_{dataset}")
     if st.button("Score these lines"):

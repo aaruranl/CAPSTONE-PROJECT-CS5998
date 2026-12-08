@@ -3,6 +3,7 @@ on a small SQLite alert store, so no network or real stream is needed."""
 from pathlib import Path
 
 import pandas as pd
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from src import dashboard_data as dd
@@ -78,3 +79,28 @@ def test_dashboard_page_runs_without_errors(tmp_path, monkeypatch):
     assert metrics["Alerts"] == "2" and metrics["Groups judged"] == "3" and metrics["Lines read"] == "12"
     assert metrics["Real anomalies caught"] == "1 of 1" and metrics["False alarms"] == "1"
     assert metrics["Log messages never seen in training"] == "25.0%"
+
+
+def test_demo_app_page_shows_requests_in_minutes_and_has_no_label_tab(tmp_path, monkeypatch):
+    url = f"sqlite:///{tmp_path / 'alerts.db'}"
+    status = {"run_id": "demo-test-run", "dataset": "demo", "detector": "rule_error", "lines": 40,
+              "log_time": "2026-12-03 15:30:00", "watching_since": "2026-12-03 15:20:00", "open_groups": 2,
+              "not_judged_started_before_watching": 0}
+    rows = [{**result(f"{n:016x}", n, n == 3), "dataset": "demo", "detector": "rule_error",
+             "first_seen": f"2026-12-03 15:2{n}:00", "last_seen": f"2026-12-03 15:2{n}:01",
+             "finished_at": f"2026-12-03 15:2{n}:01", "unseen_examples": []} for n in range(5)]
+    ResultStore(url).save(status, rows)
+    monkeypatch.setenv("DATABASE_URL", url)
+    st.cache_resource.clear()  # the page keeps its store between runs: forget the other test's one
+    st.cache_data.clear()
+
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "dashboard" / "app.py"), default_timeout=60)
+    app.run()
+    app.sidebar.radio[0].set_value("demo").run()
+    assert not app.exception
+    metrics = {m.label: m.value for m in app.metric}
+    assert metrics["Groups judged"] == "5" and metrics["Alerts"] == "1" and metrics["Median time to alert"] == "0 s"
+    assert any("no true labels" in i.value for i in app.info)
+    assert dd.time_step(app_frame := pd.DataFrame({"first_seen": [T], "last_seen": [T + pd.Timedelta(minutes=30)]}),
+                        minutes=True) == "min"
+    assert dd.time_step(app_frame) == "h"

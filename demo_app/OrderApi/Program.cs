@@ -17,18 +17,25 @@ var connection = config.GetConnectionString("DefaultConnection")
 if (!builder.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(config[ApiKeyCheck.Setting]))
     throw new InvalidOperationException("Set ApiKey: outside development the API must not be open to everyone.");
 
-// ---- logging: the screen shows everything, the FILE holds only the app's own lines.
-// The file is what the anomaly detector reads and what gets published, and framework
-// messages can contain the database address.
+// ---- logging: the screen shows everything; the FILE and the anomaly detector get only the
+// app's own lines. Those lines leave the app, and framework messages can contain the database address.
+var shipper = LogShipper.FromSettings(config);  // null when LogShipping:Url is empty
+if (shipper is not null)
+    builder.Services.AddHostedService(_ => shipper);  // sends the lines in the background
+
 builder.Services.AddSerilog(logging => logging
     .MinimumLevel.Information()
     .MinimumLevel.Override("Microsoft", LogEventLevel.Warning)
     .Enrich.FromLogContext()
     .WriteTo.Console()
-    .WriteTo.Logger(own => own
-        .Filter.ByIncludingOnly(Matching.FromSource(nameof(OrderApi)))
-        .WriteTo.File(new LogLineFormatter(), Path.Combine(builder.Environment.ContentRootPath, config["Logs:Folder"] ?? "logs", "orderapi-.log"),
-            rollingInterval: RollingInterval.Day, rollOnFileSizeLimit: true)),
+    .WriteTo.Logger(own =>
+    {
+        own.Filter.ByIncludingOnly(Matching.FromSource(nameof(OrderApi)))
+           .WriteTo.File(new LogLineFormatter(), Path.Combine(builder.Environment.ContentRootPath, config["Logs:Folder"] ?? "logs", "orderapi-.log"),
+               rollingInterval: RollingInterval.Day, rollOnFileSizeLimit: true);
+        if (shipper is not null)
+            own.WriteTo.Sink(shipper);
+    }),
     preserveStaticLogger: true);  // each app has its own logger (the tests start several at once)
 
 // ---- services

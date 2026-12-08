@@ -22,16 +22,19 @@ from sklearn.linear_model import LogisticRegression
 
 from src.baselines import anomaly_scores
 from src.bgl import parse_bgl_line
-from src.config import BGL_WINDOW_MINUTES, PROCESSED_DIR
+from src.config import BGL_WINDOW_MINUTES, DEMO_QUIET_SECONDS, PROCESSED_DIR
 from src.deeplog import DeepLog
+from src.demo import ERROR_LEVELS, NO_REQUEST, is_end, is_start, parse_demo_line
 from src.experiment import MODELS_DIR
 from src.hdfs import BLOCK_ID, parse_hdfs_line
 from src.log_parser import UNSEEN_EVENT_ID, DrainParser
 from src.rules import FATAL_LEVELS
 
-# Served by default: the best detector on the TIME split (docs/03_models.md, section 9)
-DEFAULT_DETECTOR = {"hdfs": "logreg", "bgl": "rule_fatal"}
-DETECTORS = {"hdfs": ("logreg", "iforest", "deeplog"), "bgl": ("rule_fatal", "logreg", "iforest", "deeplog")}
+# Served by default: the best detector on the TIME split (docs/03_models.md, section 9);
+# for the demo app, a rule that needs no training (docs/11_live_demo_logs.md)
+DEFAULT_DETECTOR = {"hdfs": "logreg", "bgl": "rule_fatal", "demo": "rule_error"}
+DETECTORS = {"hdfs": ("logreg", "iforest", "deeplog"), "bgl": ("rule_fatal", "logreg", "iforest", "deeplog"),
+             "demo": ("rule_error",)}
 WINDOW_S = BGL_WINDOW_MINUTES * 60
 MAX_EXAMPLES = 3  # how many example messages / reasons to keep per group
 
@@ -59,12 +62,21 @@ def read_bgl(line: str):
     return ts, level, content, [str(ts // WINDOW_S)]
 
 
-READERS = {"hdfs": read_hdfs, "bgl": read_bgl}
+def read_demo(line: str):
+    """-> (unix_seconds, level, message, [request ID]) or None. A line outside any request has no group."""
+    parsed = parse_demo_line(line)
+    if parsed is None:
+        return None
+    ts, level, request_id, _component, message = parsed
+    return ts, level, message, [] if request_id == NO_REQUEST else [request_id]
+
+
+READERS = {"hdfs": read_hdfs, "bgl": read_bgl, "demo": read_demo}
 
 
 @dataclass
 class Group:
-    """All events of one HDFS block or one BGL 5-minute window, in arrival order."""
+    """All events of one HDFS block, one BGL 5-minute window or one demo-app request, in arrival order."""
     group_id: str
     first_time: int
     last_time: int
@@ -72,6 +84,10 @@ class Group:
     n_fatal: int = 0                                         # lines with level FATAL / FAILURE
     fatal_examples: list[int] = field(default_factory=list)  # their event IDs (first few)
     unseen_examples: list[str] = field(default_factory=list)  # raw text of never-seen messages
+    n_errors: int = 0                                         # lines with level ERROR / FATAL
+    error_examples: list[str] = field(default_factory=list)   # their text (first few)
+    started: bool = False   # demo: the request's first line (Started) was seen
+    ended: bool = False     # demo: the request's last line (Finished / Refused / Failed) was seen
 
     def add(self, ts: int, event_id: int, level: str, content: str) -> None:
         self.events.append(event_id)
@@ -82,6 +98,10 @@ class Group:
                 self.fatal_examples.append(event_id)
         if event_id == UNSEEN_EVENT_ID and len(self.unseen_examples) < MAX_EXAMPLES:
             self.unseen_examples.append(content)
+        if level in ERROR_LEVELS:
+            self.n_errors += 1
+            if len(self.error_examples) < MAX_EXAMPLES:
+                self.error_examples.append(content)
 
 
 # ----------------------------------------------------------------------------- detectors
@@ -147,8 +167,32 @@ class FatalRuleDetector:
                [f"e.g. {describe(e)}" for e in dict.fromkeys(group.fatal_examples)]
 
 
+class ErrorRuleDetector:
+    """Demo app: alert when a request wrote an ERROR line or never finished. Needs no training,
+    like the FATAL rule for BGL. A warning alone is not enough: about 23% of normal requests
+    have one (a declined card, an unknown order...)."""
+
+    def __init__(self):
+        self.name, self.threshold, self.max_score = "rule_error", 1.0, 1.0
+
+    def raw_scores(self, groups: list[Group]) -> np.ndarray:
+        return np.array([1.0 if g.n_errors or not g.ended else 0.0 for g in groups])
+
+    def reasons(self, group: Group, describe) -> list[str]:
+        out = []
+        if group.n_errors:
+            out += [f"{group.n_errors} line(s) with level ERROR"] + [f'e.g. "{m[:100]}"' for m in group.error_examples]
+        if not group.ended:
+            out.append(f"the request never finished: no last line within {DEMO_QUIET_SECONDS} s")
+        return out
+
+
 def load_detector(dataset: str, name: str, split: str = "time"):
     """The live system uses the TIME-split models: trained on the past, scoring the future."""
+    if name == "rule_error":
+        if dataset != "demo":
+            raise ValueError("the error rule is for the demo app's requests")
+        return ErrorRuleDetector()
     if name == "rule_fatal":
         if dataset != "bgl":
             raise ValueError("the FATAL rule needs BGL's severity levels")
@@ -223,8 +267,10 @@ class ScoringEngine:
         for gid in group_ids:
             group = groups.get(gid)
             if group is None:
-                group = groups[gid] = Group(gid, ts, ts)
+                group = groups[gid] = Group(gid, ts, ts, started=self.dataset == "demo" and is_start(content))
             group.add(ts, event_id, level, content)
+            if self.dataset == "demo" and is_end(content):
+                group.ended = True
         return ts, group_ids
 
     def group_lines(self, lines) -> list[Group]:

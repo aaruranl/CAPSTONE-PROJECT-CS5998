@@ -29,11 +29,14 @@ def true_labels(dataset: str) -> pd.Series:
     return pd.Series(seqs["label"].to_numpy().astype(int), index=seqs[col].astype(str).to_numpy())
 
 
-def time_step(frame: pd.DataFrame) -> str:
-    """Hours for a short stream (2 days or less of log time), days for a longer one."""
+def time_step(frame: pd.DataFrame, minutes: bool = False) -> str:
+    """Hours for a short stream (2 days or less of log time), days for a longer one.
+    With `minutes` (the live demo app, which runs at real speed): minutes for up to 3 hours."""
     if frame.empty:
-        return "h"
+        return "min" if minutes else "h"
     span = frame["last_seen"].max() - frame["first_seen"].min()
+    if minutes and span <= pd.Timedelta(hours=3):
+        return "min"
     return "h" if span <= pd.Timedelta(days=2) else "D"
 
 

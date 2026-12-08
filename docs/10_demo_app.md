@@ -10,7 +10,7 @@ Code (in [`demo_app/`](../demo_app)):
 - [`OrderApi/Logging/`](../demo_app/OrderApi/Logging): the request ID and the log line format.
 - [`OrderApi/Data/`](../demo_app/OrderApi/Data): the PostgreSQL tables and the migration scripts.
 - [`OrderApi/Program.cs`](../demo_app/OrderApi/Program.cs): connects the parts.
-- [`OrderApi.Tests/`](../demo_app/OrderApi.Tests): 37 tests on a real PostgreSQL.
+- [`OrderApi.Tests/`](../demo_app/OrderApi.Tests): 37 tests on a real PostgreSQL (step 11 adds 11 for log shipping).
 
 ```bash
 cd demo_app/OrderApi
