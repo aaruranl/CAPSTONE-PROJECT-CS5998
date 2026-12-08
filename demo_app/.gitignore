@@ -1,0 +1,6 @@
+bin/
+obj/
+logs/
+
+# Holds the database password. Copy appsettings.example.json to appsettings.json
+appsettings.json
