@@ -4,3 +4,8 @@ logs/
 
 # Holds the database password. Copy appsettings.example.json to appsettings.json
 appsettings.json
+
+# Azure publish profiles hold a deployment password (downloaded from the portal)
+*.PublishSettings
+*.publishsettings
+*.pubxml.user

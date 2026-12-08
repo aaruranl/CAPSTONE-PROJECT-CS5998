@@ -32,7 +32,8 @@ builder.Services.AddSerilog(logging => logging
     {
         own.Filter.ByIncludingOnly(Matching.FromSource(nameof(OrderApi)))
            .WriteTo.File(new LogLineFormatter(), Path.Combine(builder.Environment.ContentRootPath, config["Logs:Folder"] ?? "logs", "orderapi-.log"),
-               rollingInterval: RollingInterval.Day, rollOnFileSizeLimit: true);
+               rollingInterval: RollingInterval.Day, rollOnFileSizeLimit: true,
+               fileSizeLimitBytes: 20 * 1024 * 1024, retainedFileCountLimit: 20);  // at most 400 MB: Azure's free tier has 1 GB of disk
         if (shipper is not null)
             own.WriteTo.Sink(shipper);
     }),
