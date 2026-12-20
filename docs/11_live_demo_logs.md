@@ -123,8 +123,8 @@ as "never seen".
 - **Lines can be lost** if the API is down for longer than the queue can hold (50,000 lines, about 6,000
   requests), if it refuses a batch, or if the app is killed before its last send. They are counted and
   reported in the console.
-- **`/ingest` does not check an API key yet.** The app already sends one when it is set. The API must
-  check it before it is hosted.
+- **`/ingest` does not check an API key in this step.** The app already sends one when it is set. Step 12
+  adds the check before the API is hosted ([docs/12_hosting.md](12_hosting.md)).
 - **"Normal" comes from our own traffic script.** Real customers may do things it never does. Their
   messages would show as never seen, though the error rule would not flag them.
 - **Times in whole seconds.** In log time a request is judged in the same second it ends, so "median time
