@@ -23,7 +23,6 @@ from sklearn.linear_model import LogisticRegression
 from src.baselines import anomaly_scores
 from src.bgl import parse_bgl_line
 from src.config import BGL_WINDOW_MINUTES, DEMO_QUIET_SECONDS, PROCESSED_DIR
-from src.deeplog import DeepLog
 from src.demo import ERROR_LEVELS, NO_REQUEST, is_end, is_start, parse_demo_line
 from src.experiment import MODELS_DIR
 from src.hdfs import BLOCK_ID, parse_hdfs_line
@@ -138,6 +137,10 @@ class CountModelDetector:
 
 class DeepLogDetector:
     def __init__(self, path):
+        # Imported here, not at the top: PyTorch takes about 150 MB of memory and 600 MB of disk,
+        # and the hosted API and dashboard never serve DeepLog (requirements-api.txt has no PyTorch).
+        from src.deeplog import DeepLog
+
         self.name = "deeplog"
         self.model, self.threshold = DeepLog.load(path)  # threshold = g
         self.max_score = float(self.model.vocab.size)    # worst possible rank

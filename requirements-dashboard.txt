@@ -1,0 +1,16 @@
+# What the HOSTED dashboard installs (Azure App Service; see docs/12_hosting.md).
+# requirements.txt without PyTorch, the API server and the test tools.
+# The same versions as requirements.txt.
+drain3==0.9.11
+numpy==2.5.5
+pandas==3.1.1
+pyarrow==26.0.1             # reads the label files (sequences.parquet)
+matplotlib==3.11.2          # the shared colours (src/plot_style.py)
+scikit-learn==1.9.1
+tqdm==4.70.1
+httpx==0.29.0               # calls the scoring API (Score tab)
+sqlalchemy==2.1.9
+psycopg[binary]==3.3.9
+python-dotenv==1.2.4
+streamlit==1.67.0
+altair==6.3.0

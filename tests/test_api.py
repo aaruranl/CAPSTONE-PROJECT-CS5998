@@ -1,7 +1,12 @@
 """Tests for live scoring (src/stream.py) and the API (src/api.py), with a tiny hand-made engine."""
+import subprocess
+import sys
+
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
+from src import api
 from src.api import MAX_LINES, create_app
 from src.engine import FatalRuleDetector, ScoringEngine, read_hdfs
 from src.log_parser import DrainParser
@@ -112,7 +117,7 @@ def test_live_results_are_stored_in_the_database(tmp_path):
     assert rows[1]["reasons"][0].startswith("1 line(s) with level FATAL")
     (run,) = store.runs()
     assert run["run_id"] == run_id and run["status"]["judged_groups"] == 2 and run["status"]["lines"] == 2
-    assert client.get("/health").json()["database"].startswith("sqlite")
+    assert client.get("/health").json()["database"] == "sqlite, local"
 
 
 def test_detection_continues_when_the_database_fails():
@@ -120,8 +125,8 @@ def test_detection_continues_when_the_database_fails():
         def save(self, *args):
             raise OperationalError("INSERT", {}, Exception("database is down"))
 
-        def describe(self):
-            return "postgresql://broken"
+        def where(self):
+            return "postgresql, hosted"
     client = TestClient(create_app(load_engine=toy_engine, store=BrokenStore()))
     client.post("/reset", json={"dataset": "bgl", "watch_from": T})
     client.post("/ingest", json={"dataset": "bgl", "lines": [bgl(T + 1, "FATAL", "data storage interrupt")]})
@@ -150,3 +155,58 @@ def test_health_detectors_and_missing_models():
         raise FileNotFoundError(2, "No such file", "models/hdfs_time_logreg.joblib")
     broken = TestClient(create_app(load_engine=missing))
     assert broken.post("/score", json={"dataset": "hdfs", "lines": []}).status_code == 503
+
+
+def test_with_a_key_only_the_endpoints_that_change_or_cost_something_need_it():
+    client = TestClient(create_app(load_engine=toy_engine, api_key="right-key"))
+    lines = {"dataset": "bgl", "lines": [bgl(T + 1)]}
+    for path, body in [("/score", lines), ("/ingest", lines), ("/flush", {"dataset": "bgl"}), ("/reset", {"dataset": "bgl"})]:
+        assert client.post(path, json=body).status_code == 401, path
+        assert client.post(path, json=body, headers={"X-Api-Key": "wrong-key"}).status_code == 401, path
+        assert client.post(path, json=body, headers={"X-Api-Key": "right-key"}).status_code == 200, path
+    assert client.post("/ingest", json=lines).json()["detail"] == "Send the API key in the X-Api-Key header"
+    health = client.get("/health")
+    assert health.status_code == 200 and health.json()["api_key"] is True
+    assert client.get("/detectors").status_code == 200 and client.get("/docs").status_code == 200
+    assert TestClient(create_app(load_engine=toy_engine)).get("/health").json()["api_key"] is False
+
+
+def test_health_never_shows_the_database_address():
+    store = ResultStore("postgresql+psycopg://someone:secret@ep-quiet-1234.ap-southeast-1.aws.neon.tech/capstone")
+    client = TestClient(create_app(load_engine=toy_engine, store=store))   # no database call is made
+    assert client.get("/health").json()["database"] == "postgresql, hosted (Neon)"
+    for part in ("someone", "secret", "ep-quiet", "capstone"):
+        assert part not in client.get("/health").text
+
+
+def test_on_azure_the_api_refuses_to_start_without_a_key(monkeypatch):
+    monkeypatch.setattr(api, "setting", lambda name: None)
+    assert api.key_from_settings() is None                                 # this computer: open is fine
+    monkeypatch.setenv("WEBSITE_SITE_NAME", "capstone-api")                # set by Azure App Service
+    with pytest.raises(RuntimeError, match="API_KEY"):
+        api.key_from_settings()
+    monkeypatch.setattr(api, "setting", lambda name: "a-key")
+    assert api.key_from_settings() == "a-key"
+
+
+def test_the_api_starts_without_pytorch():
+    # A separate Python process: in this one, other tests may already have imported PyTorch
+    out = subprocess.run([sys.executable, "-c", "import sys, src.api; print('torch' in sys.modules)"],
+                         capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"
+
+
+def test_hosting_json_is_read_on_azure_only(tmp_path, monkeypatch):
+    from src import store
+    hosting = tmp_path / "hosting.json"
+    hosting.write_text('{"API_KEY": "hosted-key", "API_URL": "https://api.example"}')
+    monkeypatch.setattr(store, "HOSTING_FILE", hosting)
+    monkeypatch.setattr(store, "ENV_FILE", tmp_path / "no.env")
+    for name in ("API_KEY", "API_URL", "WEBSITE_SITE_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    assert store.setting("API_KEY") is None                     # this computer: never read
+    monkeypatch.setenv("WEBSITE_SITE_NAME", "capstone-api")     # set by Azure App Service
+    assert store.setting("API_KEY") == "hosted-key" and store.setting("API_URL") == "https://api.example"
+    assert store.setting("DATABASE_URL_NOT_THERE") is None
+    monkeypatch.setenv("API_KEY", "from-the-environment")       # the environment still wins
+    assert store.setting("API_KEY") == "from-the-environment"

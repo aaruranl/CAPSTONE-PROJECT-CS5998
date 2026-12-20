@@ -1,0 +1,13 @@
+# What the HOSTED scoring API installs (Azure App Service; see docs/12_hosting.md).
+# requirements.txt without PyTorch (DeepLog is not served there), the dashboard and the test tools.
+# The same versions as requirements.txt.
+drain3==0.9.11
+numpy==2.5.5
+pandas==3.1.1
+scikit-learn==1.9.1
+tqdm==4.70.1                # imported by src/hdfs.py and src/bgl.py
+fastapi==0.165.0
+uvicorn==0.54.0
+sqlalchemy==2.1.9
+psycopg[binary]==3.3.9
+python-dotenv==1.2.4

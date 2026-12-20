@@ -24,3 +24,10 @@ reports/results/predictions/
 
 # Secrets: the database connection string (copy .env.example to .env)
 .env
+
+# Azure publish profiles hold a deployment password (downloaded from the portal)
+*.PublishSettings
+*.publishsettings
+
+# The hosted apps' values: database URL and API key (copy hosting.example.json to hosting.json)
+hosting.json

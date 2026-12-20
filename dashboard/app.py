@@ -17,7 +17,6 @@ Tabs
     Models                random vs time split: the research question
     Score your own lines  paste raw log lines and send them to the API
 """
-import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,9 +33,10 @@ from src import dashboard_data as dd  # noqa: E402
 from src.engine import DEFAULT_DETECTOR  # noqa: E402
 from src.plot_style import (ABNORMAL, AXIS, GRID, MUTED, NORMAL, RANDOM_SPLIT, SURFACE, TEXT,  # noqa: E402
                             TEXT_2, TIME_SPLIT)
-from src.store import ResultStore  # noqa: E402
+from src.store import ResultStore, setting  # noqa: E402
 
-API_URL = os.environ.get("API_URL", "http://127.0.0.1:8000")
+API_URL = setting("API_URL") or "http://127.0.0.1:8000"  # on Azure: the hosted API, from hosting.json
+API_KEY = setting("API_KEY")  # sent by this server to the scoring API; never shown in the page
 REFRESH_SECONDS = 5
 SYSTEMS = {"bgl": "BGL (supercomputer)", "hdfs": "HDFS (file system)", "demo": "Demo app (live orders API)"}
 UNIT = {"bgl": "5-minute windows", "hdfs": "blocks", "demo": "requests"}  # what one group is
@@ -384,8 +384,13 @@ def score_lines():
     if st.button("Score these lines"):
         lines = [line for line in text.splitlines() if line.strip()]
         try:
-            out = httpx.post(f"{API_URL}/score", json={"dataset": dataset, "lines": lines}, timeout=60)
+            out = httpx.post(f"{API_URL}/score", json={"dataset": dataset, "lines": lines}, timeout=60,
+                             headers={"X-Api-Key": API_KEY} if API_KEY else {})
             out.raise_for_status()
+        except httpx.HTTPStatusError as e:
+            st.error(f"The scoring API refused the lines (status {e.response.status_code}"
+                     + (": the dashboard's API_KEY is missing or wrong)." if e.response.status_code == 401 else ")."))
+            return
         except httpx.HTTPError as e:
             st.error(f"The scoring API did not answer ({e.__class__.__name__}). Start it with `uvicorn src.api:app`.")
             return

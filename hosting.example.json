@@ -1,0 +1,5 @@
+{
+  "DATABASE_URL": "postgresql://USER:PASSWORD@HOST/capstone?sslmode=require",
+  "API_KEY": "a long random text, the same in the demo app's appsettings.json (LogShipping:ApiKey)",
+  "API_URL": "https://YOUR-API-APP.azurewebsites.net"
+}

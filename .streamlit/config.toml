@@ -12,3 +12,6 @@ gatherUsageStats = false   # do not send usage statistics to Streamlit
 
 [server]
 headless = true            # do not open a browser window automatically
+
+[client]
+toolbarMode = "viewer"     # no developer menu or "Deploy" button for people viewing the page

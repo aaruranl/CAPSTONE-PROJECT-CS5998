@@ -18,6 +18,7 @@ Tables
     runs           one row per live stream (one replay / monitoring session) and its latest status
     group_results  one row per JUDGED group: score 0-1, label, reasons, times
 """
+import json
 import os
 from datetime import datetime, timezone
 
@@ -29,6 +30,7 @@ from sqlalchemy import (JSON, Boolean, Column, DateTime, Float, Index, Integer, 
 from src.config import PROJECT_ROOT
 
 ENV_FILE = PROJECT_ROOT / ".env"
+HOSTING_FILE = PROJECT_ROOT / "hosting.json"  # the hosted apps' values (git-ignored, uploaded with them)
 
 metadata = MetaData()
 
@@ -80,10 +82,24 @@ def normalize_url(url: str) -> str:
     return url
 
 
+def setting(name: str) -> str | None:
+    """A setting from the environment, or else from the .env file, or else (on Azure App Service
+    only) from hosting.json; None if none has it.
+
+    hosting.json holds the hosted apps' values written out by hand (database URL, API key, API
+    address). It is git-ignored, because the repository is public, and scripts/16_deploy_to_azure.sh
+    uploads it with the app. On this computer it is never read: .env is used here, as before.
+    """
+    load_dotenv(ENV_FILE)  # never overrides a variable that is already set
+    value = os.environ.get(name, "").strip()
+    if not value and os.environ.get("WEBSITE_SITE_NAME") and HOSTING_FILE.exists():  # set by Azure App Service
+        value = str(json.loads(HOSTING_FILE.read_text()).get(name) or "").strip()
+    return value or None
+
+
 def database_url() -> str | None:
     """DATABASE_URL from the environment, or else from the .env file; None if neither has it."""
-    load_dotenv(ENV_FILE)  # never overrides a variable that is already set
-    url = os.environ.get("DATABASE_URL", "").strip()
+    url = setting("DATABASE_URL")
     return normalize_url(url) if url else None
 
 
@@ -110,15 +126,21 @@ class ResultStore:
         """The connection string without the password (for logs on this computer)."""
         return self.db.url.render_as_string(hide_password=True)
 
+    def where(self) -> str:
+        """What and where, without host, user or password, and without a database call:
+        e.g. 'postgresql, hosted (Neon)'. Safe to show on a public page."""
+        host = self.db.url.host or ""
+        place = "local" if host in ("", "localhost", "127.0.0.1") else "hosted" + (" (Neon)" if host.endswith(".neon.tech") else "")
+        return f"{self.db.url.get_backend_name()}, {place}"
+
     def label(self) -> str:
-        """A description safe to publish, without host or user, e.g. 'postgresql 18.7, hosted (Neon)'."""
+        """Like where(), with the database version, e.g. 'postgresql 18.7, hosted (Neon)'."""
         self.connect()
         url = self.db.url
         with self.db.connect() as conn:
             version = conn.exec_driver_sql("select version()").scalar().split()[1] if url.get_backend_name() == "postgresql" else ""
-        host = url.host or ""
-        where = "local" if host in ("", "localhost", "127.0.0.1") else "hosted" + (" (Neon)" if host.endswith(".neon.tech") else "")
-        return f"{url.get_backend_name()} {version}".strip() + f", {where}"
+        backend, place = self.where().split(", ", 1)
+        return f"{backend} {version}".strip() + f", {place}"
 
     def save(self, status: dict, results: list[dict]) -> None:
         """Store the live results that just finished and the stream's latest status, in one transaction."""

@@ -35,6 +35,7 @@ from src.config import DATASETS as RAW_FILES
 from src.config import HDFS_QUIET_HOURS
 from src.engine import DEFAULT_DETECTOR, READERS, _time
 from src.experiment import test_period_start
+from src.store import setting
 
 TICK = 1.0                                   # about one request per second when live
 BACKFILL = {"hdfs": HDFS_QUIET_HOURS * 3600, "bgl": 0}
@@ -138,7 +139,8 @@ def replay(dataset: str, api: str = "http://127.0.0.1:8000", detector: str | Non
     watch_from = go_live - BACKFILL[dataset]
     stop_at = go_live + hours * 3600 if hours else None
     say = (lambda *a: None) if quiet else print
-    with httpx.Client(base_url=api, timeout=600) as client:
+    key = setting("API_KEY")  # the API's key, if it has one (environment or .env)
+    with httpx.Client(base_url=api, timeout=600, headers={"X-Api-Key": key} if key else {}) as client:
         status = client.post("/reset", json={"dataset": dataset, "detector": detector,
                                              "watch_from": watch_from}).raise_for_status().json()["status"]
         say(f"{dataset.upper()} replay, run {status['run_id']}: watching from {_time(watch_from)}, "
