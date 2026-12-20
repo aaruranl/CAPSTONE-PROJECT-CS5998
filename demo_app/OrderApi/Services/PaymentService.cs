@@ -3,7 +3,8 @@ using OrderApi.Data;
 
 namespace OrderApi.Services;
 
-public class PaymentService(AppDb db, IPaymentGateway gateway, IConfiguration config, ILogger<PaymentService> log)
+public class PaymentService(
+    AppDb db, IPaymentGateway gateway, FaultSwitch faults, IConfiguration config, ILogger<PaymentService> log)
 {
     private readonly int _maxAttempts = config.GetValue("Payment:MaxAttempts", 3);
 
@@ -15,7 +16,7 @@ public class PaymentService(AppDb db, IPaymentGateway gateway, IConfiguration co
             log.LogInformation("Charging order {OrderId}: amount {Amount:F2}, attempt {Attempt}",
                 order.Id, order.Total, attempt);
 
-            switch (await gateway.ChargeAsync(order.Total, customer.CardLimit))
+            switch (await AskBankAsync(order.Total, customer.CardLimit))
             {
                 case PaymentAnswer.Approved:
                     var payment = new Payment { OrderId = order.Id, Amount = order.Total };
@@ -36,6 +37,19 @@ public class PaymentService(AppDb db, IPaymentGateway gateway, IConfiguration co
 
         log.LogError("Abandoned payment for order {OrderId} after {Attempts} attempts", order.Id, _maxAttempts);
         return PaymentAnswer.TimedOut;
+    }
+
+    /// <summary>One attempt at the bank, unless a fault is switched on (FaultSwitch).</summary>
+    private async Task<PaymentAnswer> AskBankAsync(decimal amount, decimal cardLimit)
+    {
+        if (faults.Hits(FaultSwitch.BankDown))
+        {
+            await Task.Delay(300);  // waits like the simulated bank when it does not answer
+            return PaymentAnswer.TimedOut;
+        }
+        if (faults.Hits(FaultSwitch.BankError))
+            throw new HttpRequestException("The bank closed the connection");
+        return await gateway.ChargeAsync(amount, cardLimit);
     }
 
     public async Task RefundAsync(int orderId)

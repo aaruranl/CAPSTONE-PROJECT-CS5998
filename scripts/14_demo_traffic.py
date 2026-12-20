@@ -5,6 +5,7 @@ Demo app traffic: plays the shop's customers, so that the demo app writes live l
     python scripts/14_demo_traffic.py --rate 5 --minutes 10       # 5 per second for 10 minutes
     python scripts/14_demo_traffic.py --rate 0 --requests 4000    # as fast as possible: a normal run to learn from
     python scripts/14_demo_traffic.py --url https://<your-app>.azurewebsites.net --api-key <key>
+    python scripts/14_demo_traffic.py --fault bank-down --fault-minutes 2 --minutes 3   # a 2-minute incident
 
 What the customers do (the shares are chosen to look like a small shop; they are not measured):
     48%  place an order: 1-5 different products, 1-4 of each (a few for an unknown customer)
@@ -13,7 +14,9 @@ What the customers do (the shares are chosen to look like a small shop; they are
      5%  list the products                                  5%  restock a product (the shop owner)
      2%  send an order without items (a broken client)
 Everything here is NORMAL use: refused requests (unknown order, out of stock, declined card)
-happen in every real shop, so warnings are part of normal. Faults are not made here.
+happen in every real shop, so warnings are part of normal. A fault happens only when --fault
+switches one on in the app (its fault switch, POST /faults/{name}; docs/13_fault_switch.md):
+bank-down, bank-error or skip-payment, for --fault-minutes, hitting --fault-rate of the requests.
 
 The requests come at random moments (a Poisson process, like real customers) with the
 given average rate. The random choices use a fixed seed (--seed); the exact order still varies a
@@ -38,6 +41,10 @@ ap.add_argument("--minutes", type=float, help="stop after this many minutes")
 ap.add_argument("--requests", type=int, help="stop after this many requests")
 ap.add_argument("--workers", type=int, default=12, help="requests that may run at the same time")
 ap.add_argument("--seed", type=int, default=42)
+ap.add_argument("--fault", choices=["bank-down", "bank-error", "skip-payment"],
+                help="switch this fault on in the app before sending (it switches itself off later)")
+ap.add_argument("--fault-rate", type=float, default=1.0, help="share of the requests the fault hits (default 1)")
+ap.add_argument("--fault-minutes", type=int, default=5, help="how long the fault stays on (default 5)")
 args = ap.parse_args()
 
 CUSTOMERS, PRODUCTS = 50, 20  # what the app's database is seeded with
@@ -105,6 +112,11 @@ def main() -> None:
     with httpx.Client(base_url=args.url, headers=headers, timeout=30) as client, \
             ThreadPoolExecutor(args.workers) as pool:
         waiting = threading.BoundedSemaphore(args.workers * 4)  # never pile up more than this
+        if args.fault:
+            client.post(f"/faults/{args.fault}", params={"rate": args.fault_rate, "minutes": args.fault_minutes}) \
+                  .raise_for_status()
+            print(f"Fault {args.fault} switched on for {args.fault_minutes} min, "
+                  f"{args.fault_rate:.0%} of the requests", flush=True)
 
         def run(request):
             try:

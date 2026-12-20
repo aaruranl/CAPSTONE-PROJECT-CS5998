@@ -28,6 +28,13 @@ public class FakeBank : IPaymentGateway
     }
 }
 
+/// <summary>A clock the tests move forward by hand (the fault switch's time limit).</summary>
+public class FakeClock : TimeProvider
+{
+    public DateTimeOffset Now { get; set; } = DateTimeOffset.UtcNow;
+    public override DateTimeOffset GetUtcNow() => Now;
+}
+
 /// <summary>
 /// The real API on a real PostgreSQL (TempPostgres), with its own database and log folder.
 /// Every test gets a fresh database. Nothing here deletes one: they disappear with the temporary server.
@@ -40,6 +47,7 @@ public class TestApp(TempPostgres postgres) : WebApplicationFactory<Program>
     private readonly string _logs = Directory.CreateTempSubdirectory("orderapi-test-").FullName;
 
     public FakeBank Bank { get; } = new();
+    public FakeClock Clock { get; } = new();
 
     /// <summary>Where the app sends its log lines (a fake detection API in the tests); null = shipping off.</summary>
     public string? ShipTo { get; init; }
@@ -54,6 +62,8 @@ public class TestApp(TempPostgres postgres) : WebApplicationFactory<Program>
         {
             services.RemoveAll<IPaymentGateway>();
             services.AddSingleton<IPaymentGateway>(Bank);
+            services.RemoveAll<TimeProvider>();
+            services.AddSingleton<TimeProvider>(Clock);
         });
     }
 

@@ -42,6 +42,8 @@ builder.Services.AddSerilog(logging => logging
 // ---- services
 builder.Services.AddDbContext<AppDb>(options => options.UseNpgsql(connection));
 builder.Services.AddSingleton<IPaymentGateway, SimulatedPaymentGateway>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<FaultSwitch>();  // one switch for the whole app (POST /faults/{name})
 builder.Services.AddScoped<StockService>();
 builder.Services.AddScoped<PaymentService>();
 builder.Services.AddScoped<ShippingService>();

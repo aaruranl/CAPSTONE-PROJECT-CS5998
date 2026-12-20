@@ -9,7 +9,7 @@ public record NewOrder(int CustomerId, List<NewOrderItem?>? Items);
 /// <summary>The main workflow: check -> reserve stock -> create -> pay -> ship -> confirm.</summary>
 public class OrderService(
     AppDb db, StockService stock, PaymentService payments, ShippingService shipping,
-    NotificationService notifications, ILogger<OrderService> log)
+    NotificationService notifications, FaultSwitch faults, ILogger<OrderService> log)
 {
     // Message style: every message starts with its own verb. The log parser (Drain) separates
     // messages by their first word, so "Created order" and "Cancelled order" stay two events.
@@ -47,8 +47,9 @@ public class OrderService(
         }
         log.LogInformation("Created order {OrderId}: total {Total:F2}", order.Id, order.Total);
 
-        // Outside the transaction: the bank is slow, and open transactions block other orders
-        var answer = await payments.ChargeAsync(order, customer);
+        // Outside the transaction: the bank is slow, and open transactions block other orders.
+        // Fault "skip-payment" (FaultSwitch): a silent bug that skips this step.
+        var answer = faults.Hits(FaultSwitch.SkipPayment) ? PaymentAnswer.Approved : await payments.ChargeAsync(order, customer);
         if (answer != PaymentAnswer.Approved)
             return await RejectAsync(order, answer);
 
